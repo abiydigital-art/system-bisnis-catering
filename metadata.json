@@ -1,0 +1,6 @@
+{
+  "name": "Dashboard Manajemen Catering",
+  "description": "Sistem manajemen bisnis catering harian dan acara untuk pemilik usaha kecil: dashboard operasional, buku pesanan, dan data pelanggan dengan database permanen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

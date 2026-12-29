@@ -1,0 +1,585 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOwnerField(ownerId) {
+      return ownerId is string
+        && ownerId.size() >= 1
+        && ownerId.size() <= 128
+        && ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && ownerId == request.auth.uid;
+    }
+
+    function isNonNegNumber(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalOrderLink(orderId, orderNumber) {
+      return (orderId == '' && orderNumber == '')
+        || (
+          isValidId(orderId)
+          && orderNumber is string
+          && orderNumber.size() >= 16 && orderNumber.size() <= 24
+          && orderNumber.matches('^CTR-[0-9]{8}-[0-9]{3,4}$')
+        );
+    }
+
+    // --- Entity Validation Blueprints (Stage 1) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'businessName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'businessName', 'businessPhone',
+          'businessAddress', 'invoiceNote', 'waReminderTemplate',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && (!('businessPhone' in data) || (data.businessPhone is string && data.businessPhone.size() <= 24))
+        && (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 400))
+        && (!('invoiceNote' in data) || (data.invoiceNote is string && data.invoiceNote.size() <= 400))
+        && (!('waReminderTemplate' in data) || (data.waReminderTemplate is string && data.waReminderTemplate.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuTemplate(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'productType', 'menuDescription',
+          'defaultUnitPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'productType', 'menuDescription',
+          'defaultUnitPrice', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidProductType(data.productType)
+        && data.menuDescription is string && data.menuDescription.size() >= 1 && data.menuDescription.size() <= 500
+        && isNonNegNumber(data.defaultUnitPrice, 100000000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'whatsapp', 'defaultAddress', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'whatsapp', 'defaultAddress', 'notes', 'createdAt', 'updatedAt'])
+        && isValidOwnerField(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 24
+        && data.whatsapp.matches('^[0-9+\\-\\s()]+$')
+        && data.defaultAddress is string && data.defaultAddress.size() <= 400
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderStatus(status) {
+      return status in ['baru', 'terkonfirmasi', 'diproses', 'dikirim', 'selesai', 'batal'];
+    }
+
+    function isValidProductType(productType) {
+      return productType in ['nasi_box', 'snack_box', 'prasmanan', 'catering_harian'];
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderNumber', 'customerId', 'customerName', 'whatsapp',
+          'productType', 'menu', 'quantity', 'unitPrice', 'totalPrice',
+          'deliveryDate', 'deliveryTime', 'address', 'dpAmount',
+          'settlementAmount', 'remainingAmount', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderNumber', 'customerId', 'customerName', 'whatsapp',
+          'productType', 'menu', 'quantity', 'unitPrice', 'totalPrice',
+          'deliveryDate', 'deliveryTime', 'address', 'dpAmount',
+          'settlementAmount', 'remainingAmount', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && data.orderNumber is string
+        && data.orderNumber.size() >= 16 && data.orderNumber.size() <= 24
+        && data.orderNumber.matches('^CTR-[0-9]{8}-[0-9]{3,4}$')
+        && data.customerId is string && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 24
+        && data.whatsapp.matches('^[0-9+\\-\\s()]+$')
+        && isValidProductType(data.productType)
+        && data.menu is string && data.menu.size() >= 1 && data.menu.size() <= 500
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 100000
+        && isNonNegNumber(data.unitPrice, 100000000)
+        && isNonNegNumber(data.totalPrice, 1000000000)
+        && data.totalPrice == data.quantity * data.unitPrice
+        && isIsoDate(data.deliveryDate)
+        && data.deliveryTime is string && data.deliveryTime.size() == 5
+        && data.deliveryTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 400
+        && isNonNegNumber(data.dpAmount, 1000000000)
+        && isNonNegNumber(data.settlementAmount, 1000000000)
+        && isNonNegNumber(data.remainingAmount, 1000000000)
+        && (data.dpAmount + data.settlementAmount) <= data.totalPrice
+        && data.remainingAmount == (data.totalPrice - data.dpAmount - data.settlementAmount)
+        && isValidOrderStatus(data.status)
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderCounter(data) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'lastNumber', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'lastNumber', 'updatedAt'])
+        && isValidOwnerField(data.ownerId)
+        && data.dateKey is string && data.dateKey.size() == 8
+        && data.dateKey.matches('^[0-9]{8}$')
+        && data.lastNumber is int && data.lastNumber >= 1 && data.lastNumber <= 9999
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Entity Validation Blueprints (Stage 2) ---
+    function isValidFinanceEntry(data) {
+      return data.keys().hasAll([
+          'ownerId', 'entryDate', 'type', 'category', 'description',
+          'amount', 'orderId', 'orderNumber', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'entryDate', 'type', 'category', 'description',
+          'amount', 'orderId', 'orderNumber', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && isIsoDate(data.entryDate)
+        && data.type in ['pengeluaran', 'pemasukan']
+        && data.category in ['bahan_baku', 'kemasan', 'tenaga_bantuan', 'transportasi', 'operasional', 'pemasukan_lain']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
+        && isNonNegNumber(data.amount, 1000000000) && data.amount >= 1
+        && data.orderId is string && data.orderId.size() <= 128
+        && data.orderNumber is string && data.orderNumber.size() <= 24
+        && isValidOptionalOrderLink(data.orderId, data.orderNumber)
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderChecklist(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderId', 'belanjaBahan', 'persiapanBumbu', 'produksiMasak',
+          'packingPorsi', 'cekSambalAlat', 'cekAlamatNota', 'serahKirim',
+          'konfirmasiTiba', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderId', 'belanjaBahan', 'persiapanBumbu', 'produksiMasak',
+          'packingPorsi', 'cekSambalAlat', 'cekAlamatNota', 'serahKirim',
+          'konfirmasiTiba', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && isValidId(data.orderId)
+        && data.belanjaBahan is bool
+        && data.persiapanBumbu is bool
+        && data.produksiMasak is bool
+        && data.packingPorsi is bool
+        && data.cekSambalAlat is bool
+        && data.cekAlamatNota is bool
+        && data.serahKirim is bool
+        && data.konfirmasiTiba is bool
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSopDocument(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'category', 'targetRole', 'steps',
+          'standardNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'category', 'targetRole', 'steps',
+          'standardNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.category in ['persiapan', 'produksi', 'packing', 'kebersihan', 'pengiriman']
+        && data.targetRole is string && data.targetRole.size() >= 1 && data.targetRole.size() <= 80
+        && data.steps is string && data.steps.size() >= 1 && data.steps.size() <= 3000
+        && data.standardNotes is string && data.standardNotes.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHelperAssignment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'helperName', 'whatsapp', 'workDate', 'shift',
+          'role', 'orderId', 'orderNumber', 'wageAmount', 'paid',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'helperName', 'whatsapp', 'workDate', 'shift',
+          'role', 'orderId', 'orderNumber', 'wageAmount', 'paid',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && data.helperName is string && data.helperName.size() >= 1 && data.helperName.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 24
+        && data.whatsapp.matches('^[0-9+\\-\\s()]+$')
+        && isIsoDate(data.workDate)
+        && data.shift in ['pagi', 'siang', 'penuh']
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 100
+        && data.orderId is string && data.orderId.size() <= 128
+        && data.orderNumber is string && data.orderNumber.size() <= 24
+        && isValidOptionalOrderLink(data.orderId, data.orderNumber)
+        && isNonNegNumber(data.wageAmount, 100000000)
+        && data.paid is bool
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyEvaluation(data) {
+      return data.keys().hasAll([
+          'ownerId', 'weekStart', 'weekEnd', 'rating', 'highlights',
+          'issues', 'customerFeedback', 'nextWeekPlan', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'weekStart', 'weekEnd', 'rating', 'highlights',
+          'issues', 'customerFeedback', 'nextWeekPlan', 'createdAt', 'updatedAt'
+        ])
+        && isValidOwnerField(data.ownerId)
+        && isIsoDate(data.weekStart)
+        && isIsoDate(data.weekEnd)
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.highlights is string && data.highlights.size() <= 1000
+        && data.issues is string && data.issues.size() <= 1000
+        && data.customerFeedback is string && data.customerFeedback.size() <= 1000
+        && data.nextWeekPlan is string && data.nextWeekPlan.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules (Stage 1) ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'businessName', 'businessPhone', 'businessAddress',
+          'invoiceNote', 'waReminderTemplate', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /customers/{customerId} {
+      allow get: if isSignedIn() && isValidId(customerId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && existing().ownerId == request.auth.uid
+        && isValidCustomer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'whatsapp', 'defaultAddress', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(customerId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'batal'
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dpAmount', 'settlementAmount', 'remainingAmount', 'status', 'updatedAt'
+          ])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerName', 'whatsapp', 'productType', 'menu', 'quantity',
+            'unitPrice', 'totalPrice', 'deliveryDate', 'deliveryTime', 'address',
+            'dpAmount', 'settlementAmount', 'remainingAmount', 'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidId(orderId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /orderCounters/{counterId} {
+      allow get: if isSignedIn()
+        && isValidId(counterId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(counterId)
+        && isValidOrderCounter(incoming())
+        && counterId == request.auth.uid + '_' + incoming().dateKey
+        && incoming().lastNumber == 1
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(counterId)
+        && isValidOrderCounter(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().dateKey == existing().dateKey
+        && incoming().lastNumber == existing().lastNumber + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastNumber', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Collection Rules (Stage 2) ---
+
+    match /financeEntries/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(entryId)
+        && isValidFinanceEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().orderId == ''
+          || (
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(entryId)
+        && isValidFinanceEntry(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().orderId == ''
+          || (
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          )
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'entryDate', 'type', 'category', 'description', 'amount',
+          'orderId', 'orderNumber', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(entryId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /orderChecklists/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrderChecklist(incoming())
+        && incoming().orderId == orderId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/orders/$(orderId))
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrderChecklist(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'belanjaBahan', 'persiapanBumbu', 'produksiMasak', 'packingPorsi',
+          'cekSambalAlat', 'cekAlamatNota', 'serahKirim', 'konfirmasiTiba',
+          'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(orderId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /sopDocuments/{sopId} {
+      allow get: if isSignedIn() && isValidId(sopId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(sopId)
+        && isValidSopDocument(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(sopId)
+        && isValidSopDocument(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'targetRole', 'steps', 'standardNotes', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(sopId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /helperAssignments/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(assignmentId)
+        && isValidHelperAssignment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().orderId == ''
+          || (
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(assignmentId)
+        && isValidHelperAssignment(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().orderId == ''
+          || (
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['paid', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'helperName', 'whatsapp', 'workDate', 'shift', 'role',
+            'orderId', 'orderNumber', 'wageAmount', 'paid', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidId(assignmentId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /weeklyEvaluations/{evaluationId} {
+      allow get: if isSignedIn() && isValidId(evaluationId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(evaluationId)
+        && isValidWeeklyEvaluation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(evaluationId)
+        && isValidWeeklyEvaluation(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().weekStart == existing().weekStart
+        && incoming().weekEnd == existing().weekEnd
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'rating', 'highlights', 'issues', 'customerFeedback', 'nextWeekPlan', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(evaluationId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection Rules (Stage 3) ---
+    match /menuTemplates/{templateId} {
+      allow get: if isSignedIn() && isValidId(templateId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(templateId)
+        && isValidMenuTemplate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(templateId)
+        && isValidMenuTemplate(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'productType', 'menuDescription', 'defaultUnitPrice', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(templateId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
